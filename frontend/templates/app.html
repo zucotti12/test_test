@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>AutoFlow — Dashboard</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://unpkg.com/htmx.org@2.0.2"></script>
+</head>
+<body class="bg-slate-50 text-slate-900 font-sans min-h-screen">
+<header class="bg-white border-b">
+  <div class="max-w-6xl mx-auto px-6 py-4 flex items-center justify-between">
+    <a href="/" class="font-bold text-xl">AutoFlow</a>
+    <div class="text-sm text-slate-500" id="who"></div>
+  </div>
+</header>
+
+<main class="max-w-6xl mx-auto px-6 py-10 space-y-10">
+
+  <section id="auth-panel" class="bg-white rounded-lg border p-6 max-w-md">
+    <h2 class="font-semibold text-lg">Sign in / Sign up</h2>
+    <p class="text-sm text-slate-500 mt-1">Use the same form — if the email is new, an organisation is created.</p>
+    <form id="auth-form" class="mt-4 space-y-3">
+      <input name="organization_name" placeholder="Organisation name (signup only)" class="w-full border rounded-md px-3 py-2"/>
+      <input name="email" type="email" required placeholder="Email" class="w-full border rounded-md px-3 py-2"/>
+      <input name="password" type="password" required placeholder="Password (min 8)" class="w-full border rounded-md px-3 py-2"/>
+      <div class="flex gap-2">
+        <button type="button" onclick="doAuth('signup')" class="flex-1 px-4 py-2 bg-slate-900 text-white rounded-md">Sign up</button>
+        <button type="button" onclick="doAuth('login')" class="flex-1 px-4 py-2 border rounded-md">Log in</button>
+      </div>
+      <div id="auth-msg" class="text-sm text-red-600"></div>
+    </form>
+  </section>
+
+  <section id="app" class="hidden space-y-8">
+    <div>
+      <h2 class="text-xl font-semibold">Available bots</h2>
+      <div id="bots" class="grid md:grid-cols-3 gap-4 mt-4"></div>
+    </div>
+
+    <div>
+      <h2 class="text-xl font-semibold">Recent jobs</h2>
+      <button onclick="loadJobs()" class="text-sm underline text-slate-500">refresh</button>
+      <div id="jobs" class="mt-4 bg-white border rounded-lg divide-y"></div>
+    </div>
+
+    <div>
+      <h2 class="text-xl font-semibold">Invoices</h2>
+      <div id="invoices" class="mt-4 bg-white border rounded-lg divide-y"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+const api = (path, opts={}) => fetch('/api' + path, {
+  ...opts,
+  headers: {
+    'Content-Type': 'application/json',
+    ...(localStorage.token ? {'Authorization': 'Bearer ' + localStorage.token} : {}),
+    ...(opts.headers || {}),
+  },
+});
+
+async function doAuth(kind) {
+  const form = document.getElementById('auth-form');
+  const data = Object.fromEntries(new FormData(form));
+  const msg = document.getElementById('auth-msg');
+  msg.textContent = '';
+  const body = kind === 'signup'
+    ? {email: data.email, password: data.password, organization_name: data.organization_name || 'My Company'}
+    : {email: data.email, password: data.password};
+  const r = await api('/auth/' + kind, {method: 'POST', body: JSON.stringify(body)});
+  if (!r.ok) { msg.textContent = (await r.json()).detail || 'error'; return; }
+  const j = await r.json();
+  localStorage.token = j.access_token;
+  await boot();
+}
+
+async function boot() {
+  if (!localStorage.token) return;
+  const me = await api('/auth/me').then(r => r.ok ? r.json() : null);
+  if (!me) { localStorage.removeItem('token'); return; }
+  document.getElementById('who').textContent = me.email;
+  document.getElementById('auth-panel').classList.add('hidden');
+  document.getElementById('app').classList.remove('hidden');
+  await Promise.all([loadBots(), loadJobs(), loadInvoices()]);
+}
+
+async function loadBots() {
+  const bots = await api('/bots').then(r => r.json());
+  document.getElementById('bots').innerHTML = bots.map(b => `
+    <div class="bg-white border rounded-lg p-4">
+      <div class="font-semibold">${b.name}</div>
+      <div class="text-xs text-slate-500 mt-1">${b.slug}</div>
+      <p class="text-sm text-slate-600 mt-2">${b.description}</p>
+      <button onclick="runBot('${b.slug}')" class="mt-3 w-full px-3 py-2 bg-slate-900 text-white rounded-md text-sm">Run</button>
+    </div>`).join('');
+}
+
+async function runBot(slug) {
+  let params = {};
+  if (slug === 'invoice_ingest') {
+    params = {file_base64: btoa('demo invoice bytes ' + Math.random())};
+  }
+  await api('/bots/jobs', {method: 'POST', body: JSON.stringify({bot_slug: slug, params})});
+  setTimeout(() => { loadJobs(); loadInvoices(); }, 600);
+}
+
+async function loadJobs() {
+  const jobs = await api('/bots/jobs').then(r => r.json());
+  document.getElementById('jobs').innerHTML = jobs.length ? jobs.map(j => `
+    <div class="p-4 flex justify-between items-center text-sm">
+      <div>
+        <div class="font-medium">${j.bot_slug} <span class="text-slate-400">#${j.id}</span></div>
+        <div class="text-xs text-slate-500">${new Date(j.created_at).toLocaleString()}</div>
+      </div>
+      <div class="px-2 py-1 rounded text-xs ${badge(j.status)}">${j.status}</div>
+    </div>`).join('') : '<div class="p-4 text-sm text-slate-500">No jobs yet.</div>';
+}
+
+function badge(s) {
+  return ({
+    pending: 'bg-slate-100 text-slate-700',
+    running: 'bg-blue-100 text-blue-700',
+    succeeded: 'bg-green-100 text-green-700',
+    failed: 'bg-red-100 text-red-700',
+  })[s] || 'bg-slate-100';
+}
+
+async function loadInvoices() {
+  const rows = await api('/bots/invoices').then(r => r.json());
+  document.getElementById('invoices').innerHTML = rows.length ? rows.map(r => `
+    <div class="p-4 flex justify-between text-sm">
+      <div>
+        <div class="font-medium">${r.supplier_name || 'Unknown supplier'}</div>
+        <div class="text-xs text-slate-500">${r.invoice_number || '—'}</div>
+      </div>
+      <div>${r.total ?? '—'} ${r.currency}</div>
+    </div>`).join('') : '<div class="p-4 text-sm text-slate-500">No invoices yet.</div>';
+}
+
+boot();
+</script>
+</body>
+</html>
